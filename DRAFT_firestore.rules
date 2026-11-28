@@ -1,0 +1,552 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isSignedIn() && request.auth.token.email == 'artkitthana@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && hasUserDoc() && getUserData().status == 'active';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (isActiveUser() && getUserData().role == 'super_admin');
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (isActiveUser() && getUserData().role == 'admin');
+    }
+
+    function hasDefaultRolePerm(role, perm) {
+      return role == 'super_admin'
+        || (role == 'admin' && perm in [
+          'dashboard.view', 'parts.view', 'parts.create', 'parts.edit', 'parts.delete',
+          'receipts.view', 'receipts.create', 'issues.view', 'issues.create', 'issues.edit',
+          'issues.approve', 'adjustments.view', 'adjustments.create', 'adjustments.approve',
+          'transfers.view', 'transfers.create', 'warehouses.view', 'warehouses.manage',
+          'reports.view', 'monthly_closing.view', 'monthly_closing.manage',
+          'notifications.view', 'settings.manage'
+        ])
+        || (role == 'storekeeper' && perm in [
+          'dashboard.view', 'parts.view', 'parts.create', 'parts.edit',
+          'receipts.view', 'receipts.create', 'issues.view', 'issues.create', 'issues.edit',
+          'adjustments.view', 'adjustments.create', 'transfers.view', 'transfers.create',
+          'warehouses.view', 'reports.view', 'monthly_closing.view', 'notifications.view'
+        ])
+        || (role == 'approver' && perm in [
+          'dashboard.view', 'parts.view', 'issues.view', 'issues.edit', 'issues.approve',
+          'adjustments.view', 'adjustments.approve', 'warehouses.view', 'reports.view',
+          'monthly_closing.view', 'notifications.view'
+        ])
+        || (role == 'staff' && perm in ['issues.view', 'issues.create'])
+        || (role == 'viewer' && perm in [
+          'dashboard.view', 'parts.view', 'receipts.view', 'issues.view',
+          'adjustments.view', 'transfers.view', 'warehouses.view', 'reports.view',
+          'monthly_closing.view', 'notifications.view'
+        ]);
+    }
+
+    function hasPerm(perm) {
+      return isSuperAdmin() || (
+        isActiveUser() && (
+          ('permissions' in getUserData() && getUserData().permissions is list && (
+            'all' in getUserData().permissions ||
+            perm in getUserData().permissions
+          )) ||
+          (!('permissions' in getUserData()) && hasDefaultRolePerm(getUserData().role, perm))
+        )
+      );
+    }
+
+    function canReadInventory() {
+      return isBootstrappedSuperAdmin() || isActiveUser();
+    }
+
+    function isValidPasscodeForRole(role, code) {
+      return role is string
+        && code is string
+        && exists(/databases/$(database)/documents/role_passcodes/$(role))
+        && get(/databases/$(database)/documents/role_passcodes/$(role)).data.code == code;
+    }
+
+    function isPeriodClosed(periodKey) {
+      return periodKey is string
+        && exists(/databases/$(database)/documents/monthly_closings/$(periodKey))
+        && get(/databases/$(database)/documents/monthly_closings/$(periodKey)).data.status == 'completed';
+    }
+
+    function isValidPermissionsList(perms) {
+      return perms is list
+        && perms.size() <= 30
+        && (perms.size() == 0 || perms[0] is string)
+        && perms.hasOnly([
+          'all',
+          'dashboard.view',
+          'parts.view',
+          'parts.create',
+          'parts.edit',
+          'parts.delete',
+          'receipts.view',
+          'receipts.create',
+          'issues.view',
+          'issues.create',
+          'issues.edit',
+          'issues.approve',
+          'adjustments.view',
+          'adjustments.create',
+          'adjustments.approve',
+          'transfers.view',
+          'transfers.create',
+          'warehouses.view',
+          'warehouses.manage',
+          'reports.view',
+          'monthly_closing.view',
+          'monthly_closing.manage',
+          'notifications.view',
+          'settings.manage'
+        ]);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'department', 'status', 'permissions', 'activationCode', 'approvedBy', 'approvedByName', 'approvedAt', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['super_admin', 'admin', 'storekeeper', 'approver', 'staff', 'viewer']
+        && data.status in ['pending', 'active', 'suspended']
+        && (!('permissions' in data) || isValidPermissionsList(data.permissions))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 100))
+        && (!('activationCode' in data) || (data.activationCode is string && data.activationCode.size() <= 32))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128))
+        && (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 40))
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidRole(data) {
+      return data.keys().hasAll(['id', 'name', 'permissions'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'permissions', 'updatedAt'])
+        && data.id is string && data.id.size() <= 50
+        && data.name is string && data.name.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.permissions is list && data.permissions.size() <= 30;
+    }
+
+    function isValidRolePasscode(data) {
+      return data.keys().hasAll(['role', 'code'])
+        && data.keys().hasOnly(['role', 'code', 'updatedAt'])
+        && data.role in ['super_admin', 'admin', 'storekeeper', 'approver', 'staff', 'viewer']
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32;
+    }
+
+    function isValidPart(data) {
+      return data.keys().hasAll(['partCode', 'name', 'categoryId', 'categoryName', 'unit', 'defaultWarehouse', 'defaultLocation', 'unitPrice', 'minStock', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['partCode', 'name', 'categoryId', 'categoryName', 'unit', 'machineName', 'defaultWarehouse', 'defaultLocation', 'unitPrice', 'minStock', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.partCode is string && data.partCode.size() >= 1 && data.partCode.size() <= 64 && data.partCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 300
+        && data.categoryId is string && data.categoryId.size() <= 64
+        && data.categoryName is string && data.categoryName.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && (!('machineName' in data) || (data.machineName is string && data.machineName.size() <= 160))
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
+        && data.defaultWarehouse is string && data.defaultWarehouse.size() <= 32
+        && data.defaultLocation is string && data.defaultLocation.size() <= 32
+        && data.unitPrice is number && data.unitPrice >= 0
+        && data.minStock is number && data.minStock >= 0
+        && data.status in ['active', 'inactive']
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['code', 'name'])
+        && data.keys().hasOnly(['code', 'name', 'description'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300));
+    }
+
+    function isValidWarehouse(data) {
+      return data.keys().hasAll(['code', 'name', 'locations'])
+        && data.keys().hasOnly(['code', 'name', 'description', 'locations', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.locations is list && data.locations.size() <= 50;
+    }
+
+    function isValidStockBalance(data) {
+      return data.keys().hasAll(['partId', 'partCode', 'partName', 'warehouseCode', 'locationCode', 'onHand', 'unitPrice', 'minStock', 'updatedAt'])
+        && data.keys().hasOnly(['partId', 'partCode', 'partName', 'categoryName', 'warehouseCode', 'locationCode', 'onHand', 'unit', 'unitPrice', 'minStock', 'updatedAt'])
+        && data.partId is string && data.partId.size() <= 64
+        && data.partCode is string && data.partCode.size() <= 64
+        && data.partName is string && data.partName.size() <= 300
+        && data.warehouseCode is string && data.warehouseCode.size() <= 32
+        && data.locationCode is string && data.locationCode.size() <= 32
+        && data.onHand is number && data.onHand >= 0
+        && data.unitPrice is number && data.unitPrice >= 0
+        && data.minStock is number && data.minStock >= 0
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStockTransaction(data) {
+      return data.keys().hasAll(['txType', 'docNo', 'partId', 'partCode', 'warehouseCode', 'locationCode', 'qty', 'balanceBefore', 'balanceAfter', 'periodKey', 'txDate', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['txType', 'docNo', 'partId', 'partCode', 'partName', 'warehouseCode', 'locationCode', 'qty', 'balanceBefore', 'balanceAfter', 'unitPrice', 'totalValue', 'periodKey', 'txDate', 'refCollection', 'refDocId', 'note', 'createdBy', 'createdByName', 'createdAt'])
+        && data.txType in ['OPENING', 'IN', 'OUT', 'ADJUST_IN', 'ADJUST_OUT', 'TRANSFER_IN', 'TRANSFER_OUT']
+        && data.docNo is string && data.docNo.size() <= 64
+        && data.partId is string && data.partId.size() <= 64
+        && data.partCode is string && data.partCode.size() <= 64
+        && data.warehouseCode is string && data.warehouseCode.size() <= 32
+        && data.locationCode is string && data.locationCode.size() <= 32
+        && data.qty is number && data.qty >= 0
+        && data.balanceBefore is number && data.balanceBefore >= 0
+        && data.balanceAfter is number && data.balanceAfter >= 0
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.txDate is string && data.txDate.size() <= 32
+        && data.createdBy is string && data.createdBy == request.auth.uid
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidStockReceipt(data) {
+      return data.keys().hasAll(['docNo', 'receiptDate', 'periodKey', 'warehouseCode', 'locationCode', 'supplier', 'items', 'totalAmount', 'status', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['docNo', 'receiptDate', 'periodKey', 'warehouseCode', 'locationCode', 'supplier', 'refPo', 'attachmentName', 'attachmentUrl', 'items', 'totalAmount', 'status', 'note', 'createdBy', 'createdByName', 'createdAt'])
+        && data.docNo is string && data.docNo.size() <= 64
+        && data.receiptDate is string && data.receiptDate.size() <= 32
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.warehouseCode is string && data.warehouseCode.size() <= 32
+        && data.locationCode is string && data.locationCode.size() <= 32
+        && data.supplier is string && data.supplier.size() >= 1 && data.supplier.size() <= 200
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status in ['completed']
+        && data.createdBy is string && data.createdBy == request.auth.uid
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidStockIssue(data) {
+      return data.keys().hasAll(['docNo', 'issueDate', 'periodKey', 'warehouseCode', 'locationCode', 'requesterName', 'department', 'machineName', 'items', 'totalAmount', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docNo', 'issueDate', 'periodKey', 'warehouseCode', 'locationCode', 'requesterName', 'department', 'machineName', 'reason', 'items', 'totalAmount', 'status', 'approvedBy', 'approvedByName', 'rejectReason', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.docNo is string && data.docNo.size() <= 64
+        && data.issueDate is string && data.issueDate.size() <= 32
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.warehouseCode is string && data.warehouseCode.size() <= 32
+        && data.locationCode is string && data.locationCode.size() <= 32
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 120
+        && data.machineName is string && data.machineName.size() >= 1 && data.machineName.size() <= 160
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status in ['pending_approval', 'approved', 'rejected', 'completed']
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStockAdjustment(data) {
+      return data.keys().hasAll(['docNo', 'adjDate', 'periodKey', 'warehouseCode', 'locationCode', 'adjType', 'reason', 'items', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docNo', 'adjDate', 'periodKey', 'warehouseCode', 'locationCode', 'adjType', 'reason', 'items', 'status', 'approvedBy', 'approvedByName', 'rejectReason', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.docNo is string && data.docNo.size() <= 64
+        && data.adjDate is string && data.adjDate.size() <= 32
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.warehouseCode is string && data.warehouseCode.size() <= 32
+        && data.locationCode is string && data.locationCode.size() <= 32
+        && data.adjType in ['increase', 'decrease', 'recount']
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.status in ['pending_approval', 'approved', 'rejected', 'completed']
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStockTransfer(data) {
+      return data.keys().hasAll(['docNo', 'transferDate', 'periodKey', 'fromWarehouse', 'fromLocation', 'toWarehouse', 'toLocation', 'items', 'status', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['docNo', 'transferDate', 'periodKey', 'fromWarehouse', 'fromLocation', 'toWarehouse', 'toLocation', 'items', 'note', 'status', 'createdBy', 'createdByName', 'createdAt'])
+        && data.docNo is string && data.docNo.size() <= 64
+        && data.transferDate is string && data.transferDate.size() <= 32
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.fromWarehouse is string && data.fromWarehouse.size() <= 32
+        && data.fromLocation is string && data.fromLocation.size() <= 32
+        && data.toWarehouse is string && data.toWarehouse.size() <= 32
+        && data.toLocation is string && data.toLocation.size() <= 32
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.status in ['completed']
+        && data.createdBy is string && data.createdBy == request.auth.uid
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidMonthlyClosing(data) {
+      return data.keys().hasAll(['periodKey', 'idempotencyKey', 'status', 'retryCount', 'updatedAt'])
+        && data.keys().hasOnly(['periodKey', 'idempotencyKey', 'status', 'totalPartsCount', 'totalOpeningQty', 'totalInQty', 'totalOutQty', 'totalAdjInQty', 'totalAdjOutQty', 'totalClosingQty', 'totalClosingValue', 'retryCount', 'lastError', 'closedBy', 'closedByName', 'closedAt', 'updatedAt'])
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.idempotencyKey is string && data.idempotencyKey.size() <= 128
+        && data.status in ['open', 'processing', 'completed', 'failed']
+        && data.retryCount is number && data.retryCount >= 0
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidMonthlySnapshot(data) {
+      return data.keys().hasAll(['periodKey', 'partId', 'partCode', 'partName', 'warehouseCode', 'locationCode', 'openingQty', 'inQty', 'outQty', 'adjInQty', 'adjOutQty', 'closingQty', 'closingValue', 'createdAt'])
+        && data.keys().hasOnly(['periodKey', 'partId', 'partCode', 'partName', 'categoryName', 'warehouseCode', 'locationCode', 'unit', 'unitPrice', 'openingQty', 'inQty', 'outQty', 'adjInQty', 'adjOutQty', 'closingQty', 'closingValue', 'createdAt'])
+        && data.periodKey is string && data.periodKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.partId is string && data.partId.size() <= 64
+        && data.openingQty is number
+        && data.inQty is number && data.inQty >= 0
+        && data.outQty is number && data.outQty >= 0
+        && data.adjInQty is number && data.adjInQty >= 0
+        && data.adjOutQty is number && data.adjOutQty >= 0
+        && data.closingQty is number && data.closingQty >= 0
+        && data.closingValue is number && data.closingValue >= 0
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['type', 'title', 'message', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['type', 'title', 'message', 'targetRoute', 'refId', 'isRead', 'createdAt'])
+        && data.type in ['low_stock', 'out_of_stock', 'pending_approval', 'monthly_closing']
+        && data.title is string && data.title.size() <= 200
+        && data.message is string && data.message.size() <= 500
+        && data.isRead is bool
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'module', 'targetId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && data.keys().hasOnly(['action', 'module', 'targetId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && data.action is string && data.action.size() <= 80
+        && data.module is string && data.module.size() <= 80
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() <= 500
+        && data.actorUid is string && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.actorRole is string && data.actorRole.size() <= 50
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidSystemSetting(data) {
+      return data.keys().hasAll(['companyName', 'plantCode', 'dateCalendar', 'requireIssueApproval', 'requireAdjApproval', 'updatedAt'])
+        && data.keys().hasOnly(['companyName', 'plantCode', 'dateCalendar', 'requireIssueApproval', 'requireAdjApproval', 'autoCloseDay', 'autoCloseTime', 'currency', 'updatedAt', 'updatedBy'])
+        && data.companyName is string && data.companyName.size() <= 200
+        && data.plantCode is string && data.plantCode.size() <= 40
+        && data.dateCalendar in ['BE', 'CE']
+        && data.requireIssueApproval is bool
+        && data.requireAdjApproval is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    // 4. Collection Match Blocks
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(userId) && isSignedIn() && isValidUser(incoming()) && (
+        isSuperAdmin() ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == request.auth.uid &&
+          incoming().status == 'pending' &&
+          incoming().role in ['staff', 'viewer'] &&
+          (!('permissions' in incoming()) || incoming().permissions.hasOnly(['issues.view', 'issues.create']))
+        )
+      );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming()) && (
+        isSuperAdmin() ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == existing().uid &&
+          existing().status == 'active' &&
+          incoming().status == 'active' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'updatedAt'])
+        ) ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == existing().uid &&
+          existing().status == 'active' &&
+          incoming().status == 'active' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'activationCode', 'updatedAt']) &&
+          isValidPasscodeForRole(incoming().role, incoming().activationCode)
+        )
+      );
+      allow delete: if isValidId(userId) && isSuperAdmin() && request.auth.uid != userId;
+    }
+
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(roleId) && isSuperAdmin() && isValidRole(incoming());
+      allow delete: if false;
+    }
+
+    match /role_passcodes/{roleId} {
+      allow read: if false;
+      allow create, update: if isValidId(roleId) && isSuperAdmin() && isValidRolePasscode(incoming());
+      allow delete: if false;
+    }
+
+    match /parts/{partId} {
+      allow get: if isValidId(partId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(partId) && hasPerm('parts.create') && isValidPart(incoming());
+      allow update: if isValidId(partId) && hasPerm('parts.edit') && isValidPart(incoming()) && incoming().partCode == existing().partCode;
+      allow delete: if isValidId(partId) && hasPerm('parts.delete');
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create, update: if isValidId(categoryId) && hasPerm('warehouses.manage') && isValidCategory(incoming());
+      allow delete: if isValidId(categoryId) && isSuperAdmin();
+    }
+
+    match /warehouses/{warehouseId} {
+      allow get: if isValidId(warehouseId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create, update: if isValidId(warehouseId) && hasPerm('warehouses.manage') && isValidWarehouse(incoming());
+      allow delete: if isValidId(warehouseId) && isSuperAdmin();
+    }
+
+    match /stock_balances/{balanceId} {
+      allow get: if isValidId(balanceId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create, update: if isValidId(balanceId) && (
+        hasPerm('parts.create') ||
+        hasPerm('parts.edit') ||
+        hasPerm('receipts.create') ||
+        hasPerm('issues.approve') ||
+        hasPerm('issues.edit') ||
+        hasPerm('adjustments.create') ||
+        hasPerm('adjustments.approve') ||
+        hasPerm('transfers.create')
+      ) && isValidStockBalance(incoming());
+      allow delete: if isValidId(balanceId) && isSuperAdmin();
+    }
+
+    match /stock_transactions/{txId} {
+      allow get: if isValidId(txId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(txId) && (
+        hasPerm('parts.create') ||
+        hasPerm('receipts.create') ||
+        hasPerm('issues.approve') ||
+        hasPerm('issues.edit') ||
+        hasPerm('adjustments.create') ||
+        hasPerm('adjustments.approve') ||
+        hasPerm('transfers.create')
+      ) && isValidStockTransaction(incoming()) && !isPeriodClosed(incoming().periodKey);
+      allow update, delete: if false;
+    }
+
+    match /stock_receipts/{receiptId} {
+      allow get: if isValidId(receiptId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(receiptId) && hasPerm('receipts.create') && isValidStockReceipt(incoming()) && !isPeriodClosed(incoming().periodKey);
+      allow update, delete: if false;
+    }
+
+    match /stock_issues/{issueId} {
+      allow get: if isValidId(issueId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(issueId) && hasPerm('issues.create') && isValidStockIssue(incoming()) && incoming().createdBy == request.auth.uid && !isPeriodClosed(incoming().periodKey) && (hasPerm('issues.approve') || incoming().status == 'pending_approval');
+      allow update: if isValidId(issueId) && isValidStockIssue(incoming()) && !isPeriodClosed(existing().periodKey) && !isPeriodClosed(incoming().periodKey) && (
+        (hasPerm('issues.approve') && existing().status == 'pending_approval' && incoming().status in ['approved', 'rejected', 'completed'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedByName', 'rejectReason', 'updatedAt'])) ||
+        (hasPerm('issues.approve') && existing().status in ['pending_approval', 'approved', 'completed'] && incoming().status == existing().status && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().docNo == existing().docNo && incoming().diff(existing()).affectedKeys().hasOnly(['issueDate', 'periodKey', 'warehouseCode', 'locationCode', 'requesterName', 'department', 'machineName', 'reason', 'items', 'totalAmount', 'updatedAt'])) ||
+        (hasPerm('issues.edit') && existing().createdBy == request.auth.uid && existing().status == 'pending_approval' && incoming().status == 'pending_approval' && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().docNo == existing().docNo && incoming().diff(existing()).affectedKeys().hasOnly(['issueDate', 'periodKey', 'warehouseCode', 'locationCode', 'requesterName', 'department', 'machineName', 'reason', 'items', 'totalAmount', 'updatedAt']))
+      );
+      allow delete: if false;
+    }
+
+    match /stock_adjustments/{adjId} {
+      allow get: if isValidId(adjId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(adjId) && hasPerm('adjustments.create') && isValidStockAdjustment(incoming()) && incoming().createdBy == request.auth.uid && !isPeriodClosed(incoming().periodKey) && (hasPerm('adjustments.approve') || incoming().status == 'pending_approval');
+      allow update: if isValidId(adjId) && hasPerm('adjustments.approve') && isValidStockAdjustment(incoming()) && existing().status == 'pending_approval' && incoming().status in ['approved', 'rejected', 'completed'] && !isPeriodClosed(existing().periodKey) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedByName', 'rejectReason', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /stock_transfers/{transferId} {
+      allow get: if isValidId(transferId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(transferId) && hasPerm('transfers.create') && isValidStockTransfer(incoming()) && !isPeriodClosed(incoming().periodKey);
+      allow update, delete: if false;
+    }
+
+    match /monthly_closings/{periodKey} {
+      allow get: if isValidId(periodKey) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(periodKey) && hasPerm('monthly_closing.manage') && isValidMonthlyClosing(incoming());
+      allow update: if isValidId(periodKey) && isValidMonthlyClosing(incoming()) && (
+        (hasPerm('monthly_closing.manage') && existing().status != 'completed') ||
+        isSuperAdmin()
+      );
+      allow delete: if false;
+    }
+
+    match /monthly_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create, update: if isValidId(snapshotId) && hasPerm('monthly_closing.manage') && isValidMonthlySnapshot(incoming());
+      allow delete: if isValidId(snapshotId) && isSuperAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && canReadInventory();
+      allow list: if canReadInventory();
+      allow create: if isValidId(notifId) && (
+        hasPerm('parts.create') ||
+        hasPerm('issues.create') ||
+        hasPerm('issues.approve') ||
+        hasPerm('adjustments.create') ||
+        hasPerm('adjustments.approve') ||
+        hasPerm('monthly_closing.manage')
+      ) && isValidNotification(incoming());
+      allow update: if isValidId(notifId) && canReadInventory() && isValidNotification(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isValidId(notifId) && (isAdmin() || hasPerm('settings.manage'));
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || hasPerm('issues.approve') || hasPerm('adjustments.approve'));
+      allow list: if isAdmin() || hasPerm('issues.approve') || hasPerm('adjustments.approve');
+      allow create: if isValidId(logId) && (isBootstrappedSuperAdmin() || isActiveUser()) && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(settingId) && hasPerm('settings.manage') && isValidSystemSetting(incoming());
+      allow delete: if false;
+    }
+  }
+}

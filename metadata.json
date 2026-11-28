@@ -1,0 +1,6 @@
+{
+  "name": "Machine Spare Parts Inventory Management System",
+  "description": "ระบบบริหารคลังอะไหล่เครื่องจักรระดับมืออาชีพ พร้อม Dashboard, Stock Movement, Monthly Closing และ Firebase",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

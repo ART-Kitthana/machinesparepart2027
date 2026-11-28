@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #F8F7FC;
+    --bg-surface: #FFFFFF;
+    --border-hairline: #E8E5F1;
+    --text-primary: #333547;
+    --text-muted: #666980;
+    --pastel-lavender: #E9E2F5;
+    --pastel-mint: #DDEFE8;
+    --pastel-blue: #DFEAF5;
+    --pastel-cream: #FBF1DF;
+    --pastel-pink: #F7E4E9;
+  }
+
+  body {
+    font-family: "Plus Jakarta Sans", "IBM Plex Sans Thai", system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono {
+    font-family: "JetBrains Mono", "IBM Plex Sans Thai", ui-monospace, monospace;
+  }
+}
+
+@media print {
+  body {
+    background-color: #FFFFFF !important;
+    color: #111827 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-full {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  body.printing-qr-labels > *:not(.qr-print-portal) {
+    display: none !important;
+  }
+  body.printing-qr-labels .qr-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #FFFFFF !important;
+  }
+  body.printing-qr-labels .no-print {
+    display: none !important;
+  }
+  body.printing-qr-labels .qr-label-sheet {
+    display: grid !important;
+    padding: 4mm !important;
+    margin: 0 !important;
+    background: #FFFFFF !important;
+  }
+  body.printing-qr-labels .qr-label-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
